@@ -320,7 +320,7 @@ node scripts/subs_avoid_pip.js --ass subtitles.ass --plan director_plan.json --o
 | **Node ≥ 18** | 脚本用 `execFileSync` / `--check` |
 | **Python 3 + Pillow** | `make_cover.py` 出封面 |
 | **Python 3 + opencv** | `verify_cuts.py` 质检（可选） |
-| **ASR 通道** | 二选一：云 ASR（吃 16k 单声道 wav）或本地 whisper（无网时兜底）。长素材用 `asr_full.js` 自动分段 |
+| **ASR 通道** | **任选一个**（见 5.1，任意通道只要产出带字级时间戳的 `raw_asr.json` 就能对接本链路）。长素材用 `asr_full.js` 自动分段 |
 | **Remotion 工程** | 只有走导演层才需要。按 `REMOTION_HOME` → `../remotion-motion` → `./remotion-motion` 找工程；**本 skill 包内不装 node_modules** |
 
 ```bash
@@ -329,7 +329,31 @@ export VP_FONTS_DIR=/path/to/fonts      # 字体目录（也可放 <skill>/fonts
 export REMOTION_HOME=/path/to/remotion-motion   # 只走导演层时
 ```
 
-### 5.1 导演层的一次性准备（第一次用必看）
+### 5.1 ASR 通道任选（不绑定某一家）
+
+本链路**只认一个契约**：拿到一份带**字级时间戳**的 `raw_asr.json`（结构 `{result:{utterances:[{start_time,end_time,text,words}]}}`），后面的剪辑步骤全部与用谁家无关。
+
+常用通道，按需挑一个：
+
+| 通道 | 说明 |
+|---|---|
+| **apiz**（参考实现） | 本包 `asr_full.js` 默认接入的就是它：密钥放 `~/.config/apiz/config.toml` 的 `api_key`，或传 `--apiz` 指定 CLI。识别 2 积分/分钟，余额 ≥10 元 |
+| **OpenAI Whisper** | 本地跑（无网时兜底）或调用 OpenAI 兼容 API |
+| **火山引擎（Volcengine）** | 云 ASR，输出结构与 `apiz tasks get` 一致（本脚本的边界去重按这个口径写的） |
+| **其他云 ASR** | 讯飞、腾讯云、阿里云等任意带字级时间戳的服务；自行把返回转成上面的 JSON 结构即可 |
+
+> 如果你用的不是 apiz：`asr_full.js` 里 `apizCli` / `postJson('api.apiz.ai', ...)` 那几处换成你自己通道的调用即可，改完输出仍是那个 `raw_asr.json`，下游一行不用动。
+> 长素材（>150s）走 `asr_full.js` 自动分段（默认每段 ≤130s），不管哪个通道都建议沿用这个分段逻辑。
+
+```bash
+# apiz 通道（最省事，脚本默认）
+node scripts/asr_full.js --in sample_clip.MP4 --out raw_asr.json --dry-run   # 先看分段计划，不花钱
+node scripts/asr_full.js --in sample_clip.MP4 --out raw_asr.json            # 再正式转写
+
+# 其他通道：用该通道自己的命令出 raw_asr.json，再进第 4 步（plan_cut_by_words.js）
+```
+
+### 5.2 导演层的一次性准备（第一次用必看）
 
 `motion/` 里那几个文件**放 skill 目录里是不会生效的**，要摆进你自己的 Remotion 工程：
 
@@ -365,7 +389,7 @@ import { DirectorVideo } from "./director/Director";
 |---|---|---|---|
 | 1 | 素材体检 | `probe.js` | 素材 → 时长/分辨率/有无音轨（**先确认有音轨再往下走**） |
 | 2 | 抽音频 | `extract_audio.js` | 素材 → `audio.wav`（16k 单声道 PCM） |
-| 3 | ASR 转写 | 外部云 ASR / 本地 whisper | `audio.wav` → `raw_asr.json`（**必须带字级时间戳**） |
+| 3 | ASR 转写 | 任选通道（见 5.1：apiz / Whisper / 火山 / 其他云 ASR） | `audio.wav` → `raw_asr.json`（**必须带字级时间戳**） |
 | 3b | 长素材分段转写 | `asr_full.js` | **>150s 的素材走这条**：自动按 ≤130s 切段 → 逐段转写 → 偏移重映射 → 边界去重 |
 | 4 | 逐字定界出剪点 | `plan_cut_by_words.js` | `raw_asr.json` + `remove.json` → `semantic.json` / `segments.json` / `cut_report.md` / **`cut_plan_meta.json`（指纹）** |
 | 5 | 拼接 + 段尾气口 | `build_join.js` | 素材 + `segments.json` → `joined.mp4` |
